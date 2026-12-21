@@ -25,6 +25,7 @@ Geometries are simplified in their native SC state-plane CRS (ft units) before
 reprojection to WGS84 to keep payloads small enough for flet_map on-device.
 """
 
+import gzip
 import math
 import threading
 import time
@@ -35,7 +36,7 @@ from meerschaum.actions import make_action
 from meerschaum.plugins import api_plugin
 from meerschaum.utils.warnings import info, warn
 
-__version__ = '0.21.1'
+__version__ = '0.22.0'
 # Freeze at import: a deployment may replace this file while a refresh runs.
 _ROUTER_CODE_DIGEST = __import__('hashlib').sha256(
     __import__('pathlib').Path(__file__).read_bytes()
@@ -207,9 +208,16 @@ LAYERS: dict[str, dict[str, Any]] = {
     },
 }
 
-#: On-demand generation cache: layer id -> (epoch, geojson string).
-_CACHE: dict[str, tuple[float, str]] = {}
-_CACHE_TTL_SECONDS = 6 * 60 * 60
+#: Built layers and the routing graph live on disk (`_map_cache_dir()`), so they
+#: survive restarts. `mrsm refresh map` rebuilds them; prod runs it nightly.
+#: Older copies are still served while a replacement builds. The TTL only
+#: matters when the nightly job is broken.
+MAP_CACHE_TTL_SECONDS = 36 * 60 * 60
+#: How long a request waits for a layer or graph that was never built. Below
+#: the ~10 s at which the app's map gives up and asks again.
+MAP_CACHE_WAIT_SECONDS = 8.0
+#: Pause before retrying a refresh that failed (or produced nothing).
+MAP_REFRESH_COOLDOWN_SECONDS = 5 * 60
 
 
 def _layer_pipe(layer: dict[str, Any]) -> mrsm.Pipe:
@@ -1707,7 +1715,6 @@ _COSLAT = math.cos(math.radians(34.85))  # Greenville-latitude lon scale
 
 _GRAPH: dict[str, Any] = {'epoch': 0.0, 'nodes': None, 'adj': None}
 _GRAPH_LOCK = threading.Lock()
-_GRAPH_TTL_SECONDS = 24 * 60 * 60
 _GRAPH_GENERATION = 0
 
 
@@ -2621,68 +2628,205 @@ def _community_revision_key():
     return tuple(sorted(r['id'] for r in _community_rows()))
 
 
-def _save_route_graph(graph, revision):
-    """Private, locally generated cache; exact code and community revisions only."""
+def _write_atomic(path, data: bytes, mode: int = 0o644):
+    """Readers see the old file or the new one, never half of either."""
     import os
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    try:
+        with open(temp, 'wb') as stream:
+            os.chmod(temp, mode)
+            stream.write(data)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _save_route_graph(graph, revision):
+    """Private, locally generated cache, keyed by the exact router code."""
     import pickle
     path = _graph_cache_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix('.tmp')
-    with open(temp, 'wb') as stream:
-        os.chmod(temp, 0o600)
-        pickle.dump((revision, graph), stream, protocol=5)
-    temp.replace(path)
+    _write_atomic(path, pickle.dumps((revision, graph), protocol=5), mode=0o600)
+    # Each deploy gets a new digest. Keep one other graph: during a deploy the
+    # running API still reads the previous one.
+    others = sorted(
+        (f for f in path.parent.glob('router-*.pickle') if f != path),
+        key=lambda f: f.stat().st_mtime, reverse=True,
+    )
+    for old in others[1:]:
+        old.unlink(missing_ok=True)
 
 
 def _load_route_graph():
+    """The saved graph for this router code at any age, or None. `revision` and
+    `stamp` (the file's mtime) let `_get_route_graph` judge its freshness."""
     import pickle
     path = _graph_cache_path()
     try:
-        if not path.exists() or time.time() - path.stat().st_mtime > _GRAPH_TTL_SECONDS:
-            return None
         with open(path, 'rb') as stream:
+            stamp = path.stat().st_mtime_ns
             revision, graph = pickle.load(stream)
-        return graph if revision == _community_revision_key() else None
-    except Exception:
+        graph.update(revision=revision, stamp=stamp)
+        return graph
+    except FileNotFoundError:
+        return None
+    except Exception as e:
+        warn(f'Could not read the saved routing graph: {e}')
         return None
 
 
-def _refresh_route_graph(debug=False):
+def _route_graph_is_current() -> bool:
+    graph = _load_route_graph()
+    return (
+        graph is not None
+        and time.time() - graph['epoch'] < MAP_CACHE_TTL_SECONDS
+        and graph['revision'] == _community_revision_key()
+    )
+
+
+def _rebuild_route_graph(debug: bool = False) -> int:
+    """Build and save the graph (minutes on the 1 vCPU prod host). Runs in the
+    `refresh map` process, never in the API. Returns the node count."""
+    while True:
+        _COMMUNITY_CACHE['at'] = 0.0
+        revision = _community_revision_key()
+        built = _build_route_graph(debug=debug)
+        _nearest_index(built)
+        _edge_index(built)
+        _save_route_graph(built, revision)
+        _COMMUNITY_CACHE['at'] = 0.0
+        if revision == _community_revision_key():
+            return len(built['nodes'])
+
+
+_GRAPH_CHECK_SECONDS = 30
+_GRAPH_CHECKED = 0.0
+
+
+def _reload_route_graph() -> bool:
+    """Swap in the saved graph if it is newer than the one in memory."""
     global _GRAPH
-    if not _GRAPH_LOCK.acquire(blocking=False):
-        return
+    with _GRAPH_LOCK:
+        try:
+            stamp = _graph_cache_path().stat().st_mtime_ns
+        except OSError:
+            return False
+        if stamp == _GRAPH.get('stamp'):
+            return False
+        graph = _load_route_graph()
+        if graph is None:
+            return False
+        _GRAPH = graph
+    info(f"Routing graph: {len(graph['nodes'])} nodes.")
+    return True
+
+
+def _check_route_graph():
+    """Pick up a newer saved graph; ask for a rebuild if ours is out of date."""
     try:
-        while True:
-            generation = _GRAPH_GENERATION
-            revision = _community_revision_key()
-            built = _build_route_graph(debug=debug)
-            _nearest_index(built)
-            _edge_index(built)
-            _GRAPH = built
-            if generation == _GRAPH_GENERATION:
-                _save_route_graph(built, revision)
-                if generation == _GRAPH_GENERATION:
-                    break
-        info(f"Routing graph: {len(built['nodes'])} nodes.")
+        _reload_route_graph()
+        if (
+            time.time() - _GRAPH['epoch'] > MAP_CACHE_TTL_SECONDS
+            or _GRAPH.get('revision') != _community_revision_key()
+        ):
+            _request_map_refresh('routing')
     except Exception as e:
-        warn(f'Routing refresh failed; retaining the previous network: {e}')
-    finally:
-        _GRAPH_LOCK.release()
+        warn(f'Routing refresh check failed; retaining the previous network: {e}')
 
 
 def _get_route_graph(debug: bool = False) -> dict[str, Any]:
-    global _GRAPH
+    global _GRAPH_CHECKED
     if _GRAPH['nodes'] is None:
-        cached = _load_route_graph()
-        if cached is not None:
-            _GRAPH = cached
-        else:
-            _refresh_route_graph(debug)
-        if _GRAPH['nodes'] is None:
-            raise ValueError('Routing is warming up. Please try again shortly.')
-    elif time.time() - _GRAPH['epoch'] > _GRAPH_TTL_SECONDS:
-        threading.Thread(target=_refresh_route_graph, daemon=True).start()
+        deadline = time.time() + MAP_CACHE_WAIT_SECONDS
+        while not _reload_route_graph() and _GRAPH['nodes'] is None:
+            running = _request_map_refresh('routing')
+            if not running or time.time() > deadline:
+                raise ValueError('Routing is warming up. Please try again shortly.')
+            time.sleep(0.5)
+    if time.time() - _GRAPH_CHECKED > _GRAPH_CHECK_SECONDS:
+        _GRAPH_CHECKED = time.time()
+        threading.Thread(target=_check_route_graph, daemon=True).start()
     return _GRAPH
+
+
+# ---------------------------------------------------------------- map cache
+
+#: Builders that only dump a list from this file: cheaper to run than to cache,
+#: and an edit shows up as soon as the plugin is deployed.
+_STATIC_BUILDERS = {
+    '_build_custom_paths', '_build_landmarks', '_build_bike_businesses',
+    '_build_community_layer',
+}
+
+
+def _cached_layer_ids() -> list[str]:
+    return [k for k, v in LAYERS.items() if v.get('builder') not in _STATIC_BUILDERS]
+
+
+def _map_cache_dir():
+    return _output_dir() / 'cache'
+
+
+def _layer_cache_path(layer_id: str):
+    return _map_cache_dir() / f'{layer_id}.geojson.gz'
+
+
+def _is_fresh(path) -> bool:
+    try:
+        return time.time() - path.stat().st_mtime < MAP_CACHE_TTL_SECONDS
+    except OSError:
+        return False
+
+
+#: 'layers' | 'routing' -> {'process': Popen, 'retry_at': epoch}
+_REFRESHES: dict[str, dict[str, Any]] = {}
+_REFRESH_LOCK = threading.Lock()
+
+
+def _request_map_refresh(target: str) -> bool:
+    """Have one low-priority process rebuild `target` ('layers' or 'routing').
+    True while it is running. Any number of callers share that process."""
+    import shutil
+    import subprocess
+    with _REFRESH_LOCK:
+        state = _REFRESHES.setdefault(target, {'process': None, 'retry_at': 0.0})
+        process = state['process']
+        if process is not None:
+            code = process.poll()
+            if code is None:
+                return True
+            state['process'] = None
+            if code != 0 or target == 'layers':
+                state['retry_at'] = time.time() + MAP_REFRESH_COOLDOWN_SECONDS
+            if code != 0:
+                warn(f"Refreshing the map cache ({target}) failed with exit code {code}.")
+        if time.time() < state['retry_at']:
+            return False
+        command = [shutil.which('mrsm') or 'mrsm', 'refresh', 'map', target]
+        if shutil.which('nice'):
+            command = ['nice', '-n', '15', *command]
+        try:
+            state['process'] = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, start_new_session=True,
+            )
+        except OSError as e:
+            warn(f'Could not start the map cache refresh: {e}')
+            state['retry_at'] = time.time() + MAP_REFRESH_COOLDOWN_SECONDS
+            return False
+        return True
+
+
+def _cached_layer_path(layer_id: str):
+    """(path or None, still building?) for a layer's gzipped GeoJSON."""
+    path = _layer_cache_path(layer_id)
+    if _is_fresh(path):
+        return path, False
+    running = _request_map_refresh('layers')
+    deadline = time.time() + MAP_CACHE_WAIT_SECONDS
+    while running and not path.exists() and time.time() < deadline:
+        time.sleep(0.25)
+        running = _request_map_refresh('layers')
+    return (path if path.exists() else None), running
 
 
 #: Node lookup grid, ~250 m cells. A linear scan over 37k nodes is 20 ms and
@@ -4841,10 +4985,9 @@ def _community_changed():
     global _GRAPH_GENERATION
     _COMMUNITY_CACHE['at'] = 0.0
     _GRAPH_GENERATION += 1
-    _CACHE.pop('community', None)
     _ROUTE_CACHE.clear()
     # Route graph is rebuilt in the background; readers keep its prior snapshot.
-    threading.Thread(target=_refresh_route_graph, daemon=True).start()
+    _request_map_refresh('routing')
 
 
 #: Allowed categories for point submissions (server-side guard: the endpoint
@@ -5021,6 +5164,74 @@ def _layer_index() -> list[dict[str, Any]]:
     ]
 
 
+def _yield_to_the_api():
+    """Give this process the lowest claim on CPU and memory: if memory runs
+    out, lose the rebuild and not the API or Postgres. No-op inside the API."""
+    import os
+    try:
+        with open('/proc/self/cmdline', 'rb') as f:
+            if b'meerschaum.api' in f.read():
+                return
+        with open('/proc/self/oom_score_adj', 'w') as f:
+            f.write('1000')
+        os.nice(max(0, 15 - os.nice(0)))
+    except OSError:
+        pass
+
+
+@make_action
+def refresh_map(
+    action: list[str] | None = None,
+    force: bool = False,
+    debug: bool = False,
+    **kwargs
+) -> mrsm.SuccessTuple:
+    """Rebuild the saved map layers and routing graph the API serves.
+
+    `mrsm refresh map [layers] [routing]`, both by default. Skips whatever
+    is still current unless `-f` is given. Run it after deploying this plugin
+    and BEFORE restarting the API, so routing never has to warm up.
+    """
+    import fcntl
+    targets = set(action or ()) or {'layers', 'routing'}
+    unknown = targets - {'layers', 'routing'}
+    if unknown:
+        return False, f"Expected 'layers' or 'routing', not {', '.join(sorted(unknown))}."
+
+    _yield_to_the_api()
+
+    problems = []
+    _map_cache_dir().mkdir(parents=True, exist_ok=True)
+    with open(_map_cache_dir() / 'refresh.lock', 'w') as lock:
+        # One heavy build at a time across the API's refreshes, jobs and deploys.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if 'layers' in targets:
+            for layer_id in _cached_layer_ids():
+                path = _layer_cache_path(layer_id)
+                if not force and _is_fresh(path):
+                    continue
+                start = time.time()
+                try:
+                    json_str = _build_layer_geojson(layer_id, debug=debug)
+                    if json_str is None:
+                        problems.append(f'{layer_id}: no data')
+                        continue
+                    _write_atomic(path, gzip.compress(json_str.encode('utf-8'), 6, mtime=0))
+                    info(f"Built layer '{layer_id}' in {time.time() - start:.1f} s.")
+                except Exception as e:
+                    problems.append(f'{layer_id}: {e}')
+        if 'routing' in targets and (force or not _route_graph_is_current()):
+            start = time.time()
+            try:
+                count = _rebuild_route_graph(debug=debug)
+                info(f'Built the routing graph ({count} nodes) in {time.time() - start:.1f} s.')
+            except Exception as e:
+                problems.append(f'routing: {e}')
+    if problems:
+        return False, 'Could not refresh the whole map cache:\n' + '\n'.join(problems)
+    return True, f"Map cache is current ({', '.join(sorted(targets))})."
+
+
 @make_action
 def export_map_layers(debug: bool = False, **kwargs) -> mrsm.SuccessTuple:
     """Run `mrsm export map_layers` to pregenerate the app layer files."""
@@ -5068,7 +5279,7 @@ def init_app(app):
         app.add_middleware(GZipMiddleware, minimum_size=2048)
 
     # Warm the routing graph, its lookup indexes and the transit data in the
-    # background so the first route request doesn't pay the ~6 s build.
+    # background so the first route request doesn't pay for loading them.
     def _warm_routing():
         try:
             graph = _get_route_graph()
@@ -5189,6 +5400,7 @@ def init_app(app):
 
     @app.get('/map-layers/{layer_id}.geojson')
     def map_layer_geojson(
+        request: Request,
         layer_id: str,
         bbox: str = None,
         zoom: int = 13,
@@ -5214,23 +5426,36 @@ def init_app(app):
         if layer_id == 'community':
             return Response(_build_community_layer(), media_type='application/geo+json', headers={'Cache-Control': 'no-store'})
 
+        if LAYERS[layer_id].get('builder') in _STATIC_BUILDERS:
+            return Response(_build_layer_geojson(layer_id), media_type='application/geo+json')
+
         pregenerated = _output_dir() / f'{layer_id}.geojson'
         if pregenerated.exists():
             return FileResponse(pregenerated, media_type='application/geo+json')
 
-        cached = _CACHE.get(layer_id)
-        if cached and (time.time() - cached[0]) < _CACHE_TTL_SECONDS:
-            return Response(cached[1], media_type='application/geo+json')
-
-        try:
-            json_str = _build_layer_geojson(layer_id)
-        except Exception as e:
-            return JSONResponse({'error': str(e)}, status_code=500)
-        if json_str is None:
+        path, building = _cached_layer_path(layer_id)
+        if path is None:
+            if building:
+                return JSONResponse(
+                    {'error': 'This layer is being prepared. Please try again shortly.'},
+                    status_code=503, headers={'Retry-After': '10'},
+                )
             return JSONResponse({'error': f"No data for layer '{layer_id}'."}, status_code=404)
 
-        _CACHE[layer_id] = (time.time(), json_str)
-        return Response(json_str, media_type='application/geo+json')
+        body, stat = path.read_bytes(), path.stat()
+        headers = {
+            'Cache-Control': 'public, max-age=3600',
+            'ETag': f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"',
+            'Vary': 'Accept-Encoding',
+        }
+        if headers['ETag'] in request.headers.get('if-none-match', ''):
+            return Response(status_code=304, headers=headers)
+        # Already compressed; GZipMiddleware leaves encoded responses alone.
+        if 'gzip' in request.headers.get('accept-encoding', ''):
+            headers['Content-Encoding'] = 'gzip'
+        else:
+            body = gzip.decompress(body)
+        return Response(body, media_type='application/geo+json', headers=headers)
 
     @app.post('/map-layers/submit-point')
     async def submit_point(
@@ -5379,7 +5604,6 @@ def init_app(app):
         if not success:
             return JSONResponse({'error': 'Vote was not saved. Please retry.'}, status_code=503)
         _COMMUNITY_CACHE['at'] = 0.0
-        _CACHE.pop('community', None)
         counts, _ = _votes()
         count = counts.get(target, {'up': 0, 'down': 0})
         return {'ok': True, 'up': count['up'], 'down': count['down'], 'mine': after,

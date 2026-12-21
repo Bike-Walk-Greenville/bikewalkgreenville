@@ -9,11 +9,24 @@ This repo contains two unrelated codebases that share data:
 1. **Meerschaum data pipeline** (repo root) — ETL + dashboards for Greenville traffic, road ownership, collisions, etc. Python plugins + YAML compose files.
 2. **`app-native/`** — native Flutter Android app (map-first, MapLibre GL). Replaces the legacy Flet app in `bwg_app/` (kept for reference; do not extend).
 
-They communicate only via HTTP endpoints at `bwg.mrsm.io` (GeoJSON layers, search, routing, report submission — see `docs/wiki/DATA.md`).
+They communicate only via HTTP endpoints at `mrsm.bwgvl.org` (legacy alias `bwg.mrsm.io`; GeoJSON layers, search, routing, report submission — see `docs/wiki/DATA.md`).
 
 **Data knowledge base: `docs/wiki/DATA.md`** — full schema/table inventory, SRID gotchas, feature→data mapping, and the app-facing endpoint catalog. Read it before touching map layers or app data flows.
 
 **Active work handoff: `docs/wiki/HANDOFF.md`** — pending task list, secrets-restore instructions, maplibre/build gotchas, prod deploy procedure. Read FIRST when resuming app work. NOTE: this repo is PUBLIC — never commit secrets.
+
+## Production access
+
+Prod is one 2 GB / 1 vCPU Linode, **`mrsm.bwgvl.org`** (23.92.30.214), SSH port 22, key auth. `bwg.mrsm.io` is an alias of it. **Not** the old shared host `mrsm.io` (port 2269): that one no longer serves BWG.
+
+```bash
+ssh data@mrsm.bwgvl.org   # stack owner, in the docker group: use this for nearly everything
+ssh root@mrsm.bwgvl.org   # nginx, its access logs, systemd, kernel (OOM) log
+```
+
+omega's `~/.ssh/id_rsa` is authorized for both. From another machine, if you get `Permission denied (publickey)`, ask Bennett to run `ssh-copy-id`; don't hunt for other credentials. Everything runs in Docker (`mrsm-api-1`, `mrsm-db-1`, `mrsm-grafana-1`, `mrsm-valkey-1`). SQL: `docker exec -it mrsm-db-1 psql -U mrsm -d meerschaum`.
+
+Deploy steps are in `docs/wiki/HANDOFF.md` → "Prod deploy procedure". Memory is tight: never run heavy work inside the API process, and rebuild the map cache before restarting the API.
 
 ## Meerschaum pipeline
 
@@ -74,7 +87,7 @@ Requires Flutter, Android SDK 36 + build-tools 36, NDK 27.0.12077973, JDK 21. En
 ```bash
 JAVA_HOME=/usr/lib/jvm/java-21-temurin-jdk
 ANDROID_HOME=$HOME/Android/Sdk
-PATH=$HOME/flutter/3.38.7/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH
+PATH=$HOME/flutter-sdk/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH
 ```
 
 Then:

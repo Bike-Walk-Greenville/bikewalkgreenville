@@ -34,6 +34,11 @@ JOBS = {
         "hourly", "240s",
         "drop pipes -m trails -i sql:trails -y + sync pipelines trails-output -i sql:bwg",
     ),
+    # After the nightly syncs above. Two steps so their memory peaks don't add up.
+    "bwg-map-cache": chain(
+        "30 5 * * *", "120s",
+        "refresh map routing -f + refresh map layers -f",
+    ),
     "bwg-annex-watch": chain(
         "every 12 hours", "300s",
         "drop pipes -c plugin:greenville-county -m Boundaries -l BND_MUNICIPAL -i sql:bwg -y"

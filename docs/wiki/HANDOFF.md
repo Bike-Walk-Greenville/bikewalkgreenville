@@ -12,10 +12,47 @@ anything.
 - **`app-native/`** — native Flutter app (map-first, MapLibre GL), v**1.22.0+65** (see the 2026-09-23 entry), applicationId `org.bikewalkgreenville.app`. `flutter analyze` clean, `flutter test` 27/27 green, signed release APK + AAB built on omega (signer SHA-1 `537F9A88…A843`, the shared SRA upload key).
   - `build/app/outputs/flutter-apk/app-release.apk`
   - `build/app/outputs/bundle/release/app-release.aab`
-- **Backend live on mrsm.bwgvl.org**: `plugins/walk-audit.py`, `plugins/map-layers.py` (v0.21.1 — routing + layers, Overpass retries, see below), `plugins/bike-parking.py`, `plugins/gtfs.py`, `plugins/bcycle.py`.
+- **Backend live on mrsm.bwgvl.org**: `plugins/walk-audit.py`, `plugins/map-layers.py` (v0.22.0 — routing + layers, saved map cache, see 2026-12-21), `plugins/bike-parking.py`, `plugins/gtfs.py`, `plugins/bcycle.py`.
 - **Prod jobs** run inside the shared `mrsm-api-1` container under `bwg-*` names. The daily schedules and verification commands are below.
 - **walk-audit config** moved off env vars onto Meerschaum config (`plugins:walk-audit:{smtp,notify}`). Prod values live in the container volume at `/meerschaum/config/plugins.json` (chmod 600); the `/meerschaum/.env` hack has been **deleted**.
 - `WalkAudit.reports` is empty (the deploy-check row was removed).
+
+### 2026-12-21 — routing timeouts and missing web layers fixed (DEPLOYED)
+
+**Routing timed out, then said "Routing is warming up".** The Linode was not
+too small; the API was repeating work:
+
+- `sidewalks.geojson` was not cached and takes ~20–40 s to build. The map gives
+  up after ~10 s and asks again, and each retry started another build. About
+  ten piled up on the one vCPU, Meerschaum's watchdog saw three failed health
+  checks and killed the API host. The same pile-up caused the out-of-memory
+  kills on 2026-12-14.
+- Every restart lost the in-memory layers. The saved routing graph was ignored
+  once it was 24 h old, so routing was down ~3 min while it was rebuilt inside
+  the API process.
+
+`map-layers.py` **0.22.0** fixes this:
+
+- `mrsm refresh map [layers] [routing] [-f]` builds the layers and the routing
+  graph into `/data/output/geojson/app/`. The API only reads those files.
+- Out-of-date files are still served while a replacement builds. All requests
+  share one background build at low CPU priority, which is also the first
+  process killed if memory runs out.
+- Layers are stored gzipped and sent with an `ETag` and a one-hour
+  `Cache-Control`.
+- New job **`bwg-map-cache`** (05:30 UTC, after the other nightly syncs)
+  rebuilds everything. Routing and layers are separate steps so their memory
+  peaks (up to ~1 GB) don't add up.
+- Action names must not contain an underscore: Meerschaum's CLI garbles the
+  arguments of `refresh map_cache`.
+
+**No layers in the web app** at `https://mrsm.bwgvl.org/bwg-app/`: that build
+called `bwg.mrsm.io`, which is cross-origin, so the browser blocked it. The web
+build now calls whichever host served it (`Api.basesFor`), so both addresses
+work. The rebuilt bundle is deployed.
+
+Rollback copies on prod in `/home/data`: `map-layers-0.21.1.bak.py` and
+`bwg-app-web.bak-20261221/`.
 
 ### 2026-12-18 — WOTR usage reporting
 
@@ -480,7 +517,7 @@ chromium verified (map, layers, pins all draw; layer GeoJSON loads cross-origin)
    (skips the mount if the dir is absent, so dev environments don't 500);
    `@dash_plugin`/`@web_page('app')` adds the iframe page with
    `allow="geolocation; camera"`.
-4. **Deploy** (bundle is NOT in git — build/ is ignored; redeploy after each release):
+4. **Deploy** (old host; for the current commands see "Prod deploy procedure"):
 
    ```bash
    cd app-native && flutter build web --release --base-href /bwg-app/ && cd ..
@@ -1696,12 +1733,13 @@ If lost: keystore + passwords in Google Drive "Backup" (search `sra-upload`); SM
 
 ## Toolchain on omega
 
-Flutter `~/flutter/3.38.7`, Android SDK `~/Android/Sdk` (build-tools 36), **JDK 21 at `/usr/lib/jvm/java-21-temurin-jdk`** — `app-native/android/gradle.properties` pins `org.gradle.java.home` there (system JDK is 25, which maplibre_gl won't build with). Change that line if the repo moves hosts again.
+Flutter `~/flutter-sdk`, Android SDK `~/Android/Sdk` (build-tools 36), **JDK 21 at `/usr/lib/jvm/java-21-temurin-jdk`** — `app-native/android/gradle.properties` pins `org.gradle.java.home` there (system JDK is 25, which maplibre_gl won't build with). Change that line if the repo moves hosts again.
 
 ## Prod deploy procedure
 
 Prod is the dedicated Linode **`mrsm.bwgvl.org`** (since 2026-12-11; see that
-entry). SSH as `data@` (stack owner, in the `docker` group) or `root@`, port 22.
+entry). SSH as `data@` (stack owner, in the `docker` group) or `root@`, port 22;
+omega's `~/.ssh/id_rsa` is authorized for both (2026-12-21).
 The repo is checked out at `data@mrsm.bwgvl.org:~/projects/bikewalkgreenville`;
 its `data/` dir is bind-mounted into the API container at `/data`
 (`plugins:bwg:data_path`). Plugins live in the `mrsm_api_root` volume:
@@ -1709,6 +1747,28 @@ its `data/` dir is bind-mounted into the API container at `/data`
 ```bash
 ssh data@mrsm.bwgvl.org 'cd ~/projects/bikewalkgreenville && git pull --ff-only \
   && docker cp plugins/<plugin>.py mrsm-api-1:/meerschaum/plugins/ && docker restart mrsm-api-1'
+```
+
+**`map-layers.py` needs one more step.** The routing graph is tied to the exact
+file, so build it after copying and before restarting, or routing is down for
+~3 min:
+
+```bash
+ssh data@mrsm.bwgvl.org 'cd ~/projects/bikewalkgreenville && git pull --ff-only \
+  && docker cp plugins/map-layers.py mrsm-api-1:/meerschaum/plugins/ \
+  && docker exec mrsm-api-1 mrsm refresh map \
+  && docker restart mrsm-api-1'
+```
+
+Add `-f` if you changed how a layer is built; otherwise current files are kept.
+
+Web app:
+
+```bash
+cd app-native && ~/flutter-sdk/bin/flutter build web --release --base-href /bwg-app/ && cd ..
+rsync -a --delete app-native/build/web/ data@mrsm.bwgvl.org:/tmp/bwg-app-web/
+ssh data@mrsm.bwgvl.org 'docker exec mrsm-api-1 rm -rf /meerschaum/bwg-app-web \
+  && docker cp /tmp/bwg-app-web mrsm-api-1:/meerschaum/ && docker restart mrsm-api-1'
 ```
 
 Jobs run inside `mrsm-api-1`:

@@ -38,7 +38,14 @@ bool sendsBearer(Uri uri) =>
 class Api {
   static const production = 'https://mrsm.bwgvl.org';
   static const bases = [production, 'http://localhost:8899'];
-  String base = bases.first;
+
+  /// The web build is served by the same host as the API, under more than one
+  /// hostname. Calling any origin but the page's own is cross-origin, which
+  /// the browser blocks: every layer and route silently fails.
+  static List<String> basesFor(Uri page, {bool web = kIsWeb}) =>
+      web && page.scheme == 'https' ? [page.origin] : bases;
+
+  String base = basesFor(Uri.base).first;
   bool _pinned = false;
 
   /// Signed-in user's token; sent as `Authorization: Bearer` when set.
@@ -251,7 +258,7 @@ class Api {
 
   Future<void> _pin() async {
     if (_pinned) return;
-    for (final b in bases) {
+    for (final b in basesFor(Uri.base)) {
       try {
         final r = await _dio.get('$b/map-layers/index.json');
         if (r.statusCode == 200) {
