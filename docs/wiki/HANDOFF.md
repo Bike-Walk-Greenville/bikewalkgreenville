@@ -17,6 +17,36 @@ anything.
 - **walk-audit config** moved off env vars onto Meerschaum config (`plugins:walk-audit:{smtp,notify}`). Prod values live in the container volume at `/meerschaum/config/plugins.json` (chmod 600); the `/meerschaum/.env` hack has been **deleted**.
 - `WalkAudit.reports` is empty (the deploy-check row was removed).
 
+### 2026-12-21 — Linode tuning: idle CPU 26% → 4% (DEPLOYED)
+
+Measured on the 2 GB / 1 vCPU host. These settings live on the host, not in
+this repo, so a rebuilt server needs them again.
+
+- **SSH password guessing used half the CPU** (~28,000 failed logins a day).
+  `/etc/ssh/sshd_config.d/50-bwg-throttle.conf` makes sshd refuse an address
+  (or its /24) for 5 minutes to a day after about three failed connections.
+  Tailscale addresses are exempt. **If SSH suddenly refuses you**, wait 5
+  minutes or connect over Tailscale. Password login is still enabled.
+- **Health checks** ran every 5 s in three containers; now every 30 s.
+- **Grafana** loaded 14 data source plugins that nothing uses. Only PostgreSQL
+  is loaded now; remove a name from `GF_PLUGINS_DISABLE_PLUGINS` to use another.
+  Both this and the health checks are in
+  `/home/data/.config/meerschaum/config/stack.yaml` (backup `.bak-20261221`);
+  apply with `mrsm stack up -d`.
+- **zswap** compresses swapped memory in RAM (`/etc/tmpfiles.d/bwg-zswap.conf`,
+  `vm.swappiness=60` in `/etc/sysctl.d/99-zz-bwg-memory.conf`). In a routing
+  rebuild ~570 MB of swap took ~160 MB of RAM and barely touched the disk.
+- **Postgres** (`ALTER SYSTEM`): no parallel workers (one CPU), 2 autovacuum
+  workers with 64 MB each instead of 10 with 256 MB, compressed WAL.
+- Masked `fwupd`, `packagekit`, `udisks2` and `upower`; disabled `haveged`;
+  capped the journal at 200 MB.
+
+| | Before | After |
+| --- | --- | --- |
+| Idle CPU | 26% | 3.6% |
+| Peak swap, routing rebuild | ~1.6 GB | 0.8 GB |
+| Routing rebuild | 146–152 s | 118 s |
+
 ### 2026-12-21 — routing timeouts and missing web layers fixed (DEPLOYED)
 
 **Routing timed out, then said "Routing is warming up".** The Linode was not
