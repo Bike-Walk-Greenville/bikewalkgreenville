@@ -24,7 +24,7 @@ ssh data@mrsm.bwgvl.org   # stack owner, in the docker group: use this for nearl
 ssh root@mrsm.bwgvl.org   # nginx, its access logs, systemd, kernel (OOM) log
 ```
 
-omega's `~/.ssh/id_rsa` is authorized for both. From another machine, if you get `Permission denied (publickey)`, ask Bennett to run `ssh-copy-id`; don't hunt for other credentials. Everything runs in Docker (`mrsm-api-1`, `mrsm-db-1`, `mrsm-grafana-1`, `mrsm-valkey-1`). SQL: `docker exec -it mrsm-db-1 psql -U mrsm -d meerschaum`.
+omega's `~/.ssh/id_rsa` is authorized for both. From another machine, if you get `Permission denied (publickey)`, ask Bennett to add that machine's public key from omega or fedora (password login is off, so `ssh-copy-id` needs an existing key); don't hunt for other credentials. Everything runs in Docker (`mrsm-api-1`, `mrsm-db-1`, `mrsm-grafana-1`, `mrsm-valkey-1`). SQL: `docker exec -it mrsm-db-1 psql -U mrsm -d meerschaum`.
 
 Deploy steps are in `docs/wiki/HANDOFF.md` → "Prod deploy procedure". Memory is tight: never run heavy work inside the API process, and rebuild the map cache before restarting the API.
 

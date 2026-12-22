@@ -26,7 +26,11 @@ this repo, so a rebuilt server needs them again.
   `/etc/ssh/sshd_config.d/50-bwg-throttle.conf` makes sshd refuse an address
   (or its /24) for 5 minutes to a day after about three failed connections.
   Tailscale addresses are exempt. **If SSH suddenly refuses you**, wait 5
-  minutes or connect over Tailscale. Password login is still enabled.
+  minutes or connect over Tailscale.
+- **SSH is key-only** (`/etc/ssh/sshd_config.d/10-bwg-keys-only.conf`). To add a
+  machine, append its public key to `~/.ssh/authorized_keys` from one that
+  already has access; `ssh-copy-id` with a password no longer works. Locked out:
+  use the Linode web console (Lish), which still takes the root password.
 - **Health checks** ran every 5 s in three containers; now every 30 s.
 - **Grafana** loaded 14 data source plugins that nothing uses. Only PostgreSQL
   is loaded now; remove a name from `GF_PLUGINS_DISABLE_PLUGINS` to use another.
@@ -40,6 +44,14 @@ this repo, so a rebuilt server needs them again.
   workers with 64 MB each instead of 10 with 256 MB, compressed WAL.
 - Masked `fwupd`, `packagekit`, `udisks2` and `upower`; disabled `haveged`;
   capped the journal at 200 MB.
+
+- **County tables:** dropped 105 unused combined indexes (475 MB). Meerschaum
+  builds one over all of a pipe's `columns`, in an order that varies between
+  runs, so each run could add a copy. `projects/county.yaml` now has at most one
+  key in `columns` and lists lookups under `indices` (`tests/test_county_pipes.py`).
+  Passing `parameters` to `mrsm.Pipe` merges with the registered ones, so to
+  remove a key, replace the stored definition. Backups in `/home/data`:
+  `mrsm_pipes.bak-20261221.sql` and `county-indexes.bak-20261221.sql`.
 
 | | Before | After |
 | --- | --- | --- |

@@ -11,6 +11,10 @@ plugins_dir:
 sync:
   schedule: "daily"
 
+### Keep `columns` to the one column that identifies a row, and list lookups under `indices`.
+### With several `columns`, Meerschaum also builds a combined index over all of them, in an order
+### that varies between runs, so copies pile up (TRA_ADDPNT once had four, 52 MB each).
+### Layers without a unique ID have no `columns`.
 pipes:
 
 - connector: "plugin:greenville-county"
@@ -59,11 +63,11 @@ pipes:
     schema: "county"
     target: "CAD_MISC_L"
     columns:
-      feat_code: "FEAT_CODE"
       primary: "GlobalID"
     dtypes:
       "GlobalID": "uuid"
     indices:
+      feat_code: "FEAT_CODE"
       geometry: "geometry"
     tags: ["CAD"]
 
@@ -75,6 +79,7 @@ pipes:
     target: "CAD_PARCEL_MP"
     columns:
       pin: "PIN"
+    indices:
       sheet: "SHEET"
       block: "BLOCK"
       lot: "LOT"
@@ -92,7 +97,6 @@ pipes:
       zonecd: "ZONECD"
       strnum: "STRNUM"
       subdiv: "SUBDIV"
-    indices:
       address: ["STREET", "CITY", "STATE"]
       geometry: "geometry"
     dtypes:
@@ -109,6 +113,9 @@ pipes:
     target: "CAD_SUBDIV"
     columns:
       primary: "GlobalID"
+    dtypes:
+      "GlobalID": "uuid"
+    indices:
       subdiv: "SUBDIV"
       community: "COMMUNITY"
       plat_ref: "PLAT_REF"
@@ -116,9 +123,6 @@ pipes:
       ppage: "PPAGE"
       csource: "CSOURCE"
       isource: "ISOURCE"
-    dtypes:
-      "GlobalID": "uuid"
-    indices:
       geometry: "geometry"
     tags: ["CAD"]
 
@@ -128,7 +132,7 @@ pipes:
   parameters:
     schema: "county"
     target: "POI_CEMETERY"
-    columns:
+    indices:
       feat_code: "FEAT_CODE"
       name: "NAME"
       keyword: "KEYWORD"
@@ -136,7 +140,6 @@ pipes:
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-    indices:
       geometry: "geometry"
     tags: ["POI"]
 
@@ -146,7 +149,7 @@ pipes:
   parameters:
     schema: "county"
     target: "POI_GOLFCOURSE"
-    columns:
+    indices:
       feat_code: "FEAT_CODE"
       name: "NAME"
       keyword: "KEYWORD"
@@ -154,7 +157,6 @@ pipes:
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-    indices:
       geometry: "geometry"
     tags: ["POI"]
 
@@ -164,7 +166,7 @@ pipes:
   parameters:
     schema: "county"
     target: "POI_PARK"
-    columns:
+    indices:
       feat_code: "FEAT_CODE"
       name: "NAME"
       rec_dist: "REC_DIST"
@@ -174,7 +176,6 @@ pipes:
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-    indices:
       geometry: "geometry"
     tags: ["POI"]
 
@@ -184,16 +185,15 @@ pipes:
   parameters:
     schema: "county"
     target: "POI_POLLSITE"
-    columns:
+    dtypes:
+      "ZIPCODE": "string"
+    indices:
       ps_id: "PS_ID"
       precinct: "PRECINCT"
       poll_site: "POLL_SITE"
       type: "TYPE"
       keyword: "KEYWORD"
       editorname: "EDITORNAME"
-    dtypes:
-      "ZIPCODE": "string"
-    indices:
       address: ["ADDRESS", "CITY", "STATE", "ZIPCODE"]
       geometry: "geometry"
     tags: ["POI"]
@@ -205,16 +205,16 @@ pipes:
     schema: "county"
     target: "PLN_BUILD_P"
     columns:
-      feat_code: "FEAT_CODE"
-      editorname: "EDITORNAME"
-      cmethod: "CMETHOD"
-      csource: "CSOURCE"
-      isource: "ISOURCE"
       global_id: "GlobalID"
     dtypes:
       geometry: "geometry[MultiPolygonZ, 6570]"
       GlobalID: "uuid"
     indices:
+      feat_code: "FEAT_CODE"
+      editorname: "EDITORNAME"
+      cmethod: "CMETHOD"
+      csource: "CSOURCE"
+      isource: "ISOURCE"
       geometry: "geometry"
     tags: ["PLN"]
 
@@ -225,6 +225,11 @@ pipes:
     schema: "county"
     target: "PLN_HYDRO_L"
     columns:
+      global_id: "GlobalID"
+    dtypes:
+      "GlobalID": "uuid"
+      geometry: "geometry[MultiLineStringZ, 6570]"
+    indices:
       feat_code: "FEAT_CODE"
       name: "NAME"
       name2: "NAME2"
@@ -232,11 +237,6 @@ pipes:
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-      global_id: "GlobalID"
-    dtypes:
-      "GlobalID": "uuid"
-      geometry: "geometry[MultiLineStringZ, 6570]"
-    indices:
       geometry: "geometry"
     tags: ["PLN"]
 
@@ -246,16 +246,15 @@ pipes:
   parameters:
     schema: "county"
     target: "PLN_HYDRO_P"
-    columns:
+    dtypes:
+      geometry: "geometry[PolygonZ, 6570]"
+    indices:
       feat_code: "FEAT_CODE"
       name: "NAME"
       editorname: "EDITORNAME"
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-    dtypes:
-      geometry: "geometry[PolygonZ, 6570]"
-    indices:
       geometry: "geometry"
     tags: ["PLN"]
 
@@ -265,14 +264,13 @@ pipes:
   parameters:
     schema: "county"
     target: "PLN_MISC_P"
-    columns:
+    indices:
       feat_code: "FEAT_CODE"
       keyword: "KEYWORD"
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
       editorname: "EDITORNAME"
-    indices:
       geometry: "geometry"
     tags: ["PLN"]
 
@@ -283,15 +281,15 @@ pipes:
     schema: "county"
     target: "PLN_PARKING"
     columns:
+      global_id: "GlobalID"
+    dtypes:
+      "GlobalID": "uuid"
+    indices:
       feat_code: "FEAT_CODE"
       editorname: "EDITORNAME"
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-      global_id: "GlobalID"
-    dtypes:
-      "GlobalID": "uuid"
-    indices:
       geometry: "geometry"
     tags: ["PLN"]
 
@@ -303,12 +301,12 @@ pipes:
     target: "DIS_CNTYCN"
     columns:
       primary: "DISTRICT"
-      zipcode: "ZIPCODE"
-      keyword: "KEYWORD"
-      editorname: "EDITORNAME"
     dtypes:
       "ZIPCODE": "string"
     indices:
+      zipcode: "ZIPCODE"
+      keyword: "KEYWORD"
+      editorname: "EDITORNAME"
       address: ["ADDRESS", "CITY", "STATE"]
       geometry: "geometry"
     tags: ["DIS"]
@@ -321,12 +319,12 @@ pipes:
     target: "DIS_SCHOOL"
     columns:
       primary: "DISTRICT"
-      zipcode: "ZIPCODE"
-      keyword: "KEYWORD"
-      editorname: "EDITORNAME"
     dtypes:
       "ZIPCODE": "string"
     indices:
+      zipcode: "ZIPCODE"
+      keyword: "KEYWORD"
+      editorname: "EDITORNAME"
       address: ["ADDRESS", "CITY", "STATE"]
       geometry: "geometry"
     tags: ["DIS"]
@@ -339,12 +337,12 @@ pipes:
     target: "DIS_SCHOUSE"
     columns:
       primary: "DISTRICT"
-      zipcode: "ZIPCODE"
-      keyword: "KEYWORD"
-      editorname: "EDITORNAME"
     dtypes:
       "ZIPCODE": "string"
     indices:
+      zipcode: "ZIPCODE"
+      keyword: "KEYWORD"
+      editorname: "EDITORNAME"
       address: ["ADDRESS", "CITY", "STATE"]
       geometry: "geometry"
     tags: ["DIS"]
@@ -357,12 +355,12 @@ pipes:
     target: "DIS_SCSEN"
     columns:
       primary: "DISTRICT"
-      zipcode: "ZIPCODE"
-      keyword: "KEYWORD"
-      editorname: "EDITORNAME"
     dtypes:
       "ZIPCODE": "string"
     indices:
+      zipcode: "ZIPCODE"
+      keyword: "KEYWORD"
+      editorname: "EDITORNAME"
       address: ["ADDRESS", "CITY", "STATE"]
       geometry: "geometry"
     tags: ["DIS"]
@@ -375,11 +373,11 @@ pipes:
     target: "DIS_VOTEPRE"
     columns:
       precode: "PRECODE"
+    indices:
       name: "NAME"
       name2: "NAME2"
       keyword: "KEYWORD"
       editorname: "EDITORNAME"
-    indices:
       geometry: "geometry"
     tags: ["DIS"]
 
@@ -390,11 +388,11 @@ pipes:
     schema: "county"
     target: "DIS_FIRE"
     columns:
-      firedist: "FIREDIST"
       comptdist: "COMPTDIST"
+    indices:
+      firedist: "FIREDIST"
       keyword: "KEYWORD"
       statncode: "STATNCODE"
-    indices:
       geometry: "geometry"
     tags: ["DIS"]
 
@@ -404,10 +402,9 @@ pipes:
   parameters:
     schema: "county"
     target: "DIS_SANITATION"
-    columns:
+    indices:
       sanitation: "SANITATION"
       keyword: "KEYWORD"
-    indices:
       geometry: "geometry"
     tags: ["DIS"]
 
@@ -417,10 +414,9 @@ pipes:
   parameters:
     schema: "county"
     target: "DIS_SEWER"
-    columns:
+    indices:
       sewerdist: "SEWERDIST"
       keyword: "KEYWORD"
-    indices:
       geometry: "geometry"
     tags: ["DIS"]
 
@@ -431,13 +427,13 @@ pipes:
     schema: "county"
     target: "DIS_TAX_P"
     columns:
-      tdistnum: "TDISTNUM"
-      editorname: "EDITORNAME"
-      isource: "ISOURCE"
       global_id: "GlobalID"
     dtypes:
       global_id: "uuid"
     indices:
+      tdistnum: "TDISTNUM"
+      editorname: "EDITORNAME"
+      isource: "ISOURCE"
       geometry: "geometry"
     tags: ["DIS"]
 
@@ -447,13 +443,12 @@ pipes:
   parameters:
     schema: "county"
     target: "TOP_CONTOUR"
-    columns:
+    indices:
       feat_code: "FEAT_CODE"
       editorname: "EDITORNAME"
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-    indices:
       geometry: "geometry"
     tags: ["TOP"]
 
@@ -463,13 +458,12 @@ pipes:
   parameters:
     schema: "county"
     target: "TOP_SPOT_X"
-    columns:
+    indices:
       feat_code: "FEAT_CODE"
       editorname: "EDITORNAME"
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-    indices:
       geometry: "geometry"
     tags: ["TOP"]
 
@@ -494,6 +488,11 @@ pipes:
     schema: "county"
     target: "TRA_ADDPNT"
     columns:
+      global_id: "GlobalID"
+    dtypes:
+      "ZIPCODE": "string"
+      "GlobalID": "uuid"
+    indices:
       feat_code: "FEAT_CODE"
       housenum: "HOUSENUM"
       housesuf: "HOUSESUF"
@@ -508,14 +507,9 @@ pipes:
       csource: "CSOURCE"
       isource: "ISOURCE"
       address: "ADDRESS"
-      global_id: "GlobalID"
       pin: "PIN"
       facilityid: "FACILITYID"
       legacyid: "LEGACYID"
-    dtypes:
-      "ZIPCODE": "string"
-      "GlobalID": "uuid"
-    indices:
       geometry: "geometry"
     tags: ["TRA"]
 
@@ -525,7 +519,7 @@ pipes:
   parameters:
     schema: "county"
     target: "TRA_AIRPORT"
-    columns:
+    indices:
       feat_code: "FEAT_CODE"
       name: "NAME"
       name2: "NAME2"
@@ -533,7 +527,6 @@ pipes:
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-    indices:
       geometry: "geometry"
     tags: ["TRA"]
 
@@ -544,12 +537,12 @@ pipes:
     schema: "county"
     target: "TRA_PAVEDGE"
     columns:
-      feat_code: "FEAT_CODE"
-      datetime: "CREATED"
       global_id: "GlobalID"
     dtypes:
       "GlobalID": "uuid"
     indices:
+      feat_code: "FEAT_CODE"
+      created: "CREATED"
       geometry: "geometry"
       roadnum: "ROADNUM"
       rdclass: "RDCLASS"
@@ -561,14 +554,13 @@ pipes:
   parameters:
     schema: "county"
     target: "TRA_RAILROAD"
-    columns:
+    indices:
       feat_code: "FEAT_CODE"
       name: "NAME"
       editorname: "EDITORNAME"
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-    indices:
       geometry: "geometry"
     tags: ["TRA"]
 
@@ -631,13 +623,12 @@ pipes:
   parameters:
     schema: "county"
     target: "UTL_TOWER"
-    columns:
+    indices:
       feat_code: "FEAT_CODE"
       editorname: "EDITORNAME"
       cmethod: "CMETHOD"
       csource: "CSOURCE"
       isource: "ISOURCE"
-    indices:
       geometry: "geometry"
     tags: ["UTL"]
 
@@ -648,13 +639,13 @@ pipes:
     schema: "county"
     target: "ZON_ZONING"
     columns:
-      zoning: "ZONING"
-      editorname: "EDITORNAME"
-      isource: "ISOURCE"
       global_id: "GlobalID"
     dtypes:
       "GlobalID": "uuid"
     indices:
+      zoning: "ZONING"
+      editorname: "EDITORNAME"
+      isource: "ISOURCE"
       geometry: "geometry"
     tags: ["ZON"]
 
@@ -669,14 +660,13 @@ pipes:
         SELECT *
         FROM county."ZON_ZONING"
         WHERE "ZONING" LIKE 'R%'
-    columns:
+    dtypes:
+      "GlobalID": "uuid"
+    indices:
       zoning: "ZONING"
       editorname: "EDITORNAME"
       isource: "ISOURCE"
       global_id: "GlobalID"
-    dtypes:
-      "GlobalID": "uuid"
-    indices:
       geometry: "geometry"
     tags: ["ZON"]
 
@@ -691,14 +681,13 @@ pipes:
         SELECT *
         FROM county."ZON_ZONING"
         WHERE "ZONING" LIKE 'MX%'
-    columns:
+    dtypes:
+      "GlobalID": "uuid"
+    indices:
       zoning: "ZONING"
       editorname: "EDITORNAME"
       isource: "ISOURCE"
       global_id: "GlobalID"
-    dtypes:
-      "GlobalID": "uuid"
-    indices:
       geometry: "geometry"
     tags: ["ZON"]
 
